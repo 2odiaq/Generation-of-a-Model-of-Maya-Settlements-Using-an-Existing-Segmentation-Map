@@ -1,0 +1,180 @@
+{
+  "general_parameters": {
+    "merged_wall_ratio": 2.3,
+    "merged_height_max": 4.5,
+    "temple_height": 2.5,
+    "merged_longer_wall": 23.0,
+    "very_long_wall_threshold": 40.0,
+    "large_volume_threshold": 900.0,
+    "moderate_height_min": 2.0,
+    "moderate_height_max": 2.5,
+    "medium_volume_threshold": 380.0,
+    "palace_volume_mix": 125.0,
+    "low_height_min": 0.9,
+    "low_height_max": 2.5,
+    "small_platform_height_max": 0.6,
+    "small_volume_threshold": 1.0,
+    "double_house_wall_ratio": 3.1,
+    "merge_distance_threshold": 35.0,
+    "merge_angle_tolerance": 15.0,
+    "orientation_correction": 13.0,
+    "sports_field_min_distance": 15.0,
+    "sports_field_max_distance": 50.0,
+    "sports_field_size_tolerance": 0.3,
+    "decomposed_house_max_width": 10.5,
+    "decomposed_house_max_length": 25.0,
+    "decomposed_house_min_height": 0.5
+  },
+  "split_priority": [2, 3, 4],
+  "merged_building_types": [
+    "08_palace_double_2st",
+    "04_palace",
+    "03_palace",
+    "03_palace_M",
+    "02_double_house",
+    "01_house_M"
+  ],
+  "building_categories": {
+    "01_house": {
+      "min_width": 2.5,
+      "max_width": 16.0,
+      "min_height": 5.0,
+      "max_height": 32.0,
+      "min_difference": 0.15,
+      "max_difference": 2.5,
+      "shape": "rectangular"
+    },
+    "01_house_M": {
+      "min_width": 2.5,
+      "max_width": 16.0,
+      "min_height": 4.0,
+      "max_height": 32.0,
+      "min_difference": 0.0,
+      "max_difference": 2.5,
+      "shape": "rectangular"
+    },
+    "02_double_house": {
+      "min_width": 9.0,
+      "max_width": 13.0,
+      "min_height": 18.0,
+      "max_height": 22.0,
+      "min_difference": 0.2,
+      "max_difference": 0.9,
+      "shape": "rectangular"
+    },
+    "03_palace": {
+      "min_width": 5.5,
+      "max_width": 20.0,
+      "min_height": 12.0,
+      "max_height": 25.0,
+      "min_difference": 1.5,
+      "max_difference": 4.5,
+      "shape": "rectangular"
+    },
+    "03_palace_M": {
+      "min_width": 5.0,
+      "max_width": 20.0,
+      "min_height": 11.0,
+      "max_height": 25.0,
+      "min_difference": 1.5,
+      "max_difference": 4.5,
+      "shape": "rectangular"
+    },
+    "04_palace": {
+      "min_width": 7.5,
+      "max_width": 15.0,
+      "min_height": 10.0,
+      "max_height": 25.0,
+      "min_difference": 1.45,
+      "max_difference": 3.5,
+      "shape": "rectangular"
+    },
+    "08_palace_double_2st": {
+      "min_width": 15.0,
+      "max_width": 50.0,
+      "min_height": 20.0,
+      "max_height": 50.0,
+      "min_difference": 2.8,
+      "max_difference": null,
+      "shape": "rectangular"
+    },
+    "11_temple_pyramida": {
+      "min_width": 20.0,
+      "max_width": 50.0,
+      "min_height": 20.0,
+      "max_height": 50.0,
+      "min_difference": 2.2,
+      "max_difference": null,
+      "shape": "square"
+    },
+    "12_playground": {
+      "min_width": 10.0,
+      "max_width": 30.0,
+      "min_height": 10.0,
+      "max_height": 30.0,
+      "min_difference": 2.0,
+      "max_difference": 2.2,
+      "shape": "square",
+      "description": "Playground / Ball court (square, medium volume)"
+    },
+    "12_juego": {
+      "min_width": 10.0,
+      "max_width": 30.0,
+      "min_height": 20.0,
+      "max_height": 60.0,
+      "min_difference": 2.0,
+      "max_difference": 2.2,
+      "shape": "rectangular",
+      "description": "Ball court / Juego (merged structures)"
+    },
+    "12_juego_sports_field": {
+      "min_width": 10.0,
+      "max_width": 30.0,
+      "min_height": 20.0,
+      "max_height": 60.0,
+      "min_difference": 2.0,
+      "max_difference": null,
+      "shape": "rectangular",
+      "description": "Ball court / Sports field with paired parallel grandstands (can be tall)"
+    },
+    "15_platform_small": {
+      "min_width": 4.0,
+      "max_width": 16.0,
+      "min_height": 4.0,
+      "max_height": 16.0,
+      "min_difference": 0.0,
+      "max_difference": 0.6,
+      "shape": "square"
+    },
+    "16_platform_large": {
+      "min_width": 11.0,
+      "max_width": 45.0,
+      "min_height": 15.0,
+      "max_height": 45.0,
+      "min_difference": 0.5,
+      "max_difference": 2.2,
+      "shape": "square"
+    }
+  },
+  "processing": {
+    "min_object_area": 10.0,
+    "ground_buffer_distance": 3.0,
+    "min_building_width": 2.5,
+    "min_building_height": 2.5,
+    "min_wall_ratio_threshold": 0.28,
+    "max_wall_ratio_threshold": 6.5,
+    "min_volume_threshold": 12.0,
+    "min_height_for_house": 0.5,
+    "very_flat_max_height": 0.5,
+    "very_flat_max_volume": 35.0
+  },
+  "shape_decomposition": {
+    "enable": true,
+    "rectangularity_threshold": 0.75,
+    "min_defect_depth_ratio": 0.02,
+    "min_defect_angle": 140.0,
+    "max_rectangles_per_shape": 4,
+    "min_sub_rectangle_area_pixels": 25.0,
+    "description": "Parameters for automatic decomposition of complex building shapes (L, T, U-shaped) into simpler rectangles. Set enable=false to disable. Lower rectangularity_threshold (e.g. 0.75) will decompose more shapes. The erosion-based method automatically finds narrow connections between building segments."
+  }
+}

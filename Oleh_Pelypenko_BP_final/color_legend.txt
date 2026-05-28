@@ -1,0 +1,19 @@
+COLOR LEGEND - QGIS Visualization
+===================================
+
+Color              | Building Type          | Description
+-------------------|------------------------|----------------------------------
+Green              | 01_house               | Basic house
+Lime Green         | 02_double_house        | Double house
+Blue               | 03_palace              | Small palace
+Red                | 04_palace              | Large palace
+Dark Red           | 08_palace_double_2st   | Two-storey double palace
+Magenta            | 11_temple_pyramida     | Temple pyramid
+Cyan               | 12_juego               | Ball court
+Yellow             | 15_platform_small      | Small platform
+Orange             | 16_platform_large      | Large platform
+
+Notes:
+- 4x03_palace (id 7083) is split into 4 separate 03_palace objects -> Blue
+- "nothing" entries are not buildings and are not exported to DXF
+- "no id" entries are missed detections (not present in the output layer)

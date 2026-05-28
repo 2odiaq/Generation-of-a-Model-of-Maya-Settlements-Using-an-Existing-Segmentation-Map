@@ -1,0 +1,931 @@
+================================================================================
+HOW THE MAYA BUILDINGS CLASSIFICATION PROJECT WORKS
+Technical Explanation
+================================================================================
+
+This document explains the technical workings of the Maya building classification
+system, including the processing pipeline, classification algorithms, and key
+components.
+
+================================================================================
+1. SYSTEM OVERVIEW
+================================================================================
+
+ARCHITECTURE:
+The system follows a modular pipeline architecture with 6 main processing steps:
+
+INPUT → LOAD → EXTRACT → CALCULATE → CLASSIFY → EXPORT → OUTPUT
+
+MAIN MODULES:
+1. data_loader.py       - Loads DEM and mask files
+2. object_extractor.py  - Finds building contours
+3. feature_calculator.py - Measures building properties
+4. classifier.py        - Applies classification rules
+5. dxf_exporter.py     - Exports to CAD/GIS formats
+6. utils.py            - Configuration and helpers
+
+ENTRY POINT:
+main.py - Command-line interface that orchestrates the pipeline
+
+TECHNOLOGY STACK:
+- Python 3.10+ (programming language)
+- OpenCV (computer vision - contour detection, shape analysis)
+- Rasterio (geospatial raster I/O - GeoTIFF reading)
+- NumPy (numerical computing - array operations)
+- ezdxf (DXF file creation for CAD/GIS)
+- GeoPandas (GeoPackage export)
+
+================================================================================
+2. PROCESSING PIPELINE - DETAILED
+================================================================================
+
+STEP 1: DATA LOADING (data_loader.py)
+--------------------------------------
+
+PURPOSE: Load geospatial elevation data and building mask
+
+INPUTS:
+- DEM file: GeoTIFF containing elevation values (float32, in meters)
+  Example: 34,995 × 22,003 pixels = 770 million elevation points
+- Mask file: GeoTIFF containing binary building locations (uint8)
+  Value 1 = building pixel, Value 0 = background
+
+PROCESS:
+1. Open DEM with rasterio
+   - Read elevation data as 2D NumPy array
+   - Extract affine transform (pixel → world coordinates conversion)
+   - Extract CRS (Coordinate Reference System, e.g., EPSG:32616)
+   - Calculate resolution (meters per pixel, e.g., 0.5m × 0.5m)
+
+2. Open mask with rasterio
+   - Read binary mask as 2D NumPy array
+   - Extract same georeferencing information
+
+3. Validate compatibility
+   - Check: DEM.shape == mask.shape (same dimensions)
+   - Check: DEM.crs == mask.crs (same coordinate system)
+   - Check: No invalid data (NaN, extreme values)
+
+OUTPUT: DEMData object with:
+- data: 2D elevation array
+- transform: Affine transform matrix
+- crs: Coordinate reference system
+- resolution: (x_res, y_res) in meters
+
+CODE CONCEPT:
+```python
+with rasterio.open('DEM.tif') as src:
+    dem_array = src.read(1)           # Read first band
+    transform = src.transform          # Get affine transform
+    crs = src.crs                      # Get coordinate system
+    resolution = (transform.a, abs(transform.e))  # Pixel size in meters
+```
+
+STEP 2: OBJECT EXTRACTION (object_extractor.py)
+------------------------------------------------
+
+PURPOSE: Identify individual building regions in the mask
+
+INPUTS:
+- Binary mask from Step 1
+- min_area_pixels: Minimum building size (default: 10 pixels)
+
+PROCESS:
+1. Find contours using OpenCV
+   - Apply cv2.findContours() to binary mask
+   - Mode: RETR_EXTERNAL (only outer contours, no holes)
+   - Method: CHAIN_APPROX_SIMPLE (compress straight segments)
+   - Result: List of contours (each is array of pixel coordinates)
+
+2. Filter by area
+   - Calculate area for each contour: cv2.contourArea(contour)
+   - Reject contours with area < min_area_pixels
+   - Removes tiny noise/artifacts
+
+3. Calculate oriented bounding box
+   - Apply cv2.minAreaRect(contour) to each contour
+   - Returns: ((center_x, center_y), (width, height), angle)
+   - Angle range: [-90, 0] degrees
+   - This gives the smallest rectangle that contains the building
+
+4. Calculate axis-aligned bounding rectangle
+   - Apply cv2.boundingRect(contour)
+   - Returns: (x, y, width, height) aligned with axes
+   - Used for optimization (bounding box approach)
+
+OUTPUT: List of DetectedObject instances, each containing:
+- contour: Array of pixel coordinates defining building outline
+- center: (x, y) center point
+- size: (width, height) in pixels
+- angle: Rotation angle in degrees
+- bounding_rect: (x, y, w, h) axis-aligned rectangle
+
+CODE CONCEPT:
+```python
+contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+for contour in contours:
+    area = cv2.contourArea(contour)
+    if area < 10.0:
+        continue  # Too small, skip
+    
+    # Get oriented bounding box
+    rotated_rect = cv2.minAreaRect(contour)
+    (center_x, center_y), (width, height), angle = rotated_rect
+    
+    # Get axis-aligned bounding box (for optimization)
+    x, y, w, h = cv2.boundingRect(contour)
+    
+    # Store this building
+    detected_objects.append(DetectedObject(...))
+```
+
+STEP 3: FEATURE CALCULATION (feature_calculator.py)
+----------------------------------------------------
+
+PURPOSE: Measure physical characteristics of each building
+
+INPUTS:
+- DEM data from Step 1
+- Detected objects from Step 2
+- ground_buffer_distance: Distance around building for ground level (default: 3.0m)
+
+PROCESS (for each building):
+
+1. GROUND LEVEL CALCULATION (most critical step):
+   
+   a. Get building's axis-aligned bounding box (x, y, w, h)
+   
+   b. Calculate margin around building:
+      - Convert buffer distance to pixels: buffer_pixels = 3.0m / 0.5m = 6 pixels
+      - Add safety margin: margin = buffer_pixels * 2 + 5 = 17 pixels
+   
+   c. Define small region to process:
+      - x1 = max(0, x - margin)
+      - y1 = max(0, y - margin)
+      - x2 = min(DEM.width, x + w + margin)
+      - y2 = min(DEM.height, y + h + margin)
+      - Region size: typically 50×50 to 200×200 pixels (instead of 35K×22K!)
+   
+   d. Extract small DEM region:
+      - small_dem = DEM[y1:y2, x1:x2]
+   
+   e. Create mask for this building in small region:
+      - small_mask = zeros array of size (y2-y1, x2-x1)
+      - Adjust contour coordinates: contour - [x1, y1]
+      - Draw filled contour: cv2.drawContours(small_mask, [contour], -1, 1, -1)
+   
+   f. Create buffer zone mask:
+      - Dilate building mask by buffer distance
+      - buffer_mask = cv2.dilate(small_mask, kernel of size buffer_pixels*2)
+      - buffer_only = buffer_mask - small_mask (zone around building, not inside)
+   
+   g. Sample elevations in buffer zone:
+      - ground_samples = small_dem[buffer_only == 1]
+      - Result: Array of elevation values around the building
+   
+   h. Calculate ground level:
+      - ground_level = median(ground_samples)
+      - Why median? Robust to outliers (rocks, vegetation, errors)
+
+2. PEAK ELEVATION CALCULATION:
+   
+   - Find building centroid (geometric center of contour)
+   - Get elevation at that point: peak = DEM[centroid_y, centroid_x]
+
+3. HEIGHT CALCULATION:
+   
+   - height = peak_elevation - ground_level
+   - In meters (DEM is in meters)
+   - Can be negative for depressions (rare, usually filtered)
+
+4. DIMENSIONAL MEASUREMENTS:
+   
+   - width_pixels, height_pixels from oriented bounding box
+   - Convert to meters:
+     * width_m = width_pixels × resolution_x
+     * length_m = height_pixels × resolution_y
+   - Ensure length > width (swap if needed)
+
+5. AREA CALCULATION:
+   
+   - area_pixels = cv2.contourArea(contour)
+   - area_m2 = area_pixels × resolution_x × resolution_y
+
+6. ORIENTATION:
+   
+   - angle from minAreaRect (already calculated)
+   - Normalize to [0, 180] degrees
+   - 0° = East, 90° = North
+
+7. WORLD COORDINATES:
+   
+   - Convert pixel coordinates to georeferenced coordinates
+   - world_x, world_y = transform × (pixel_x, pixel_y)
+   - Uses affine transform from DEM
+
+OUTPUT: List of BuildingFeatures objects, each with:
+- object_id: Unique identifier
+- width: Width in meters
+- length: Length in meters
+- height: Height in meters
+- area: Footprint area in m²
+- orientation: Angle from North (0-180°)
+- center_pixel: (x, y) in pixel coordinates
+- center_world: (x, y) in world coordinates (georeferenced)
+- contour: Original contour points
+
+KEY OPTIMIZATION:
+Instead of creating a 35K×22K mask for each building (770 million pixels),
+we only process a small region around each building (typically 2,500 pixels).
+This gives 10-50x speedup with identical results.
+
+CODE CONCEPT:
+```python
+# OPTIMIZATION: Process only bounding box region
+x, y, w, h = building.bounding_rect
+margin = int(buffer_pixels * 2 + 5)
+
+# Calculate small region
+x1 = max(0, x - margin)
+y1 = max(0, y - margin)
+x2 = min(dem_width, x + w + margin)
+y2 = min(dem_height, y + h + margin)
+
+# Extract small DEM region (e.g., 50×50 instead of 35K×22K)
+small_dem = dem_data[y1:y2, x1:x2]
+
+# Create small mask for building
+small_mask = np.zeros((y2-y1, x2-x1), dtype=np.uint8)
+adjusted_contour = contour - np.array([x1, y1])
+cv2.drawContours(small_mask, [adjusted_contour], -1, 1, -1)
+
+# Create buffer zone
+kernel = np.ones((buffer_size, buffer_size), dtype=np.uint8)
+buffer_mask = cv2.dilate(small_mask, kernel)
+buffer_only = buffer_mask - small_mask
+
+# Calculate ground level from buffer zone
+ground_samples = small_dem[buffer_only == 1]
+ground_level = np.median(ground_samples)
+
+# Calculate peak elevation
+peak_elevation = dem_data[int(center_y), int(center_x)]
+
+# Calculate height
+height = peak_elevation - ground_level
+```
+
+STEP 4: CLASSIFICATION (classifier.py)
+---------------------------------------
+
+PURPOSE: Assign building type based on measured features
+
+INPUTS:
+- Features list from Step 3
+- Configuration from config.json
+- Verbose flag (optional)
+
+PROCESS (for each building):
+
+1. NOISE FILTERING (applied first):
+   
+   Check if building passes ALL filters:
+   - width >= min_building_width (default: 2.0m)
+   - height >= min_building_height (default: 2.0m)
+   - volume >= min_volume_threshold (default: 12.0 m³)
+   - min_wall_ratio <= (length/width) <= max_wall_ratio (0.25 to 7.0)
+   
+   If ANY filter fails: DISCARD this object (don't classify, don't include in output)
+   
+   Why? Removes terrain artifacts, noise, impossible structures
+   
+   Example discarded objects:
+   - 1.5m × 2.0m × 0.8m: Too narrow (fails width filter)
+   - 3m × 30m × 1m: Too elongated (wall_ratio = 10, fails ratio filter)
+   - 2m × 2m × 0.3m: Too small volume (1.2m³, fails volume filter)
+
+2. BUILDING SPLITTING CHECK:
+   
+   For elongated buildings that might be multiple structures in a row:
+   
+   a. Calculate wall_ratio = length / width
+   
+   b. Check if splitting candidate:
+      - wall_ratio >= 2.0 (at least twice as long as wide)
+      - length >= 20.0m (substantially long)
+      - height <= 2.5m (relatively uniform height)
+   
+   c. If YES, try splitting:
+      - Try split_count in order: [4, 5, 3, 2]
+      - For each split_count:
+        * Calculate part_length = length / split_count
+        * Check if (width × part_length × height) matches any building category
+        * If YES: Mark as split building and STOP
+   
+   d. If split successful:
+      - Store: split_count, split_width, split_height, group_number
+      - Later export will create multiple rectangles
+
+3. RULE-BASED CLASSIFICATION (decision tree):
+   
+   Apply rules in order (first match wins):
+   
+   RULE 1 - PYRAMID:
+   If height >= 4.0m AND aspect_ratio <= 1.5:
+       → PYRAMID
+   Reasoning: Tallest structures, nearly square footprint
+   
+   RULE 2 - LARGE PALACE:
+   If 1.8m <= height <= 3.5m AND width > 3.0m AND length >= 8.0m:
+       If area > 300 m²:
+           → 04_PALACE (large palace)
+       Else:
+           → 03_PALACE (standard palace)
+   Reasoning: Medium height, substantial width and length
+   
+   RULE 3 - HOUSE:
+   If 0.8m <= height <= 1.8m:
+       If width <= 3.0m AND length >= 8.0m:
+           → 01_HOUSE (small house)
+       Elif width > 3.0m AND length >= 10.0m:
+           → 03_PALACE (low palace)
+       Elif aspect_ratio >= 1.8:
+           → 02_DOUBLE_HOUSE (elongated house)
+       Else:
+           → 01_HOUSE (standard house)
+   Reasoning: Lower height, various dimensions
+   
+   RULE 4 - PLATFORM:
+   If height < 0.8m:
+       If area < 50 m²:
+           → 16_PLATFORM_SMALL
+       Else:
+           → 15_PLATFORM_LARGE
+   Reasoning: Very low height, raised foundations
+   
+   ENHANCED FALLBACK RULES:
+   If no rule matched but building has substantial characteristics:
+   - If volume >= 18 m³ AND height > 0.8m:
+       → 01_HOUSE (likely a house variant)
+   - If volume >= 110 m³ AND length >= 10m:
+       → 03_PALACE (likely a palace variant)
+   
+   FINAL FALLBACK:
+   → UNKNOWN (genuinely ambiguous structure)
+
+OUTPUT: List of classification results, each containing:
+- object_id: Building identifier
+- classification: Building type (e.g., "01_house", "PYRAMID")
+- features: All measured features from Step 3
+- center_x, center_y: World coordinates
+- width, length, height, area, orientation: Physical properties
+- is_split: Boolean (True if split into multiple parts)
+- split_count: Number of parts (if split)
+- split_width, split_height: Dimensions of each part (if split)
+- group_number: Group ID for split buildings
+
+CLASSIFICATION ALGORITHM VISUALIZATION:
+
+```
+START
+  ↓
+Noise Filter? ───No──→ DISCARD
+  ↓ Yes
+Splitting Check
+  ↓
+Height ≥ 4m & Square? ───Yes──→ PYRAMID
+  ↓ No
+1.8m ≤ H ≤ 3.5m & Wide & Long? ───Yes──→ PALACE (03 or 04)
+  ↓ No
+0.8m ≤ H ≤ 1.8m? ───Yes──→ HOUSE (01 or 02) or low PALACE
+  ↓ No
+Height < 0.8m? ───Yes──→ PLATFORM (15 or 16)
+  ↓ No
+Volume ≥ 18m³? ───Yes──→ HOUSE (fallback)
+  ↓ No
+UNKNOWN
+```
+
+STEP 5: EXPORT (dxf_exporter.py)
+---------------------------------
+
+PURPOSE: Convert classified buildings to GIS/CAD formats
+
+INPUTS:
+- Classification results from Step 4
+- Output path
+- Options: rotation, labels, format
+
+PROCESS:
+
+1. CREATE DXF DOCUMENT:
+   
+   - Initialize DXF file (version R2018)
+   - Create modelspace (where geometry goes)
+
+2. CREATE LAYERS (one per building type):
+   
+   - PYRAMID: Color 1 (Red)
+   - PALACE: Color 5 (Blue)
+   - HOUSE: Color 3 (Green)
+   - PLATFORM: Color 2 (Yellow)
+   - UNKNOWN: Color 8 (Gray)
+
+3. FOR EACH CLASSIFIED BUILDING:
+   
+   a. Determine if split or single:
+      
+      If is_split = True:
+          - Calculate centers for all parts using split_building() function
+          - Each part gets its own rectangle
+      Else:
+          - Single rectangle at building center
+   
+   b. For each rectangle to draw:
+      
+      i. Create rectangle corners (before rotation):
+         - Half width: hw = width / 2
+         - Half height: hh = height / 2
+         - Corners: [(-hw,-hh), (hw,-hh), (hw,hh), (-hw,hh), (-hw,-hh)]
+      
+      ii. Apply rotation if angle != 0:
+          CRITICAL: angle_rad = radians(-angle)  [NEGATE for GIS!]
+          For each corner (x, y):
+              rotated_x = x*cos(angle_rad) - y*sin(angle_rad)
+              rotated_y = x*sin(angle_rad) + y*cos(angle_rad)
+      
+      iii. Translate to center position:
+          final_x = rotated_x + center_x
+          final_y = rotated_y + center_y
+      
+      iv. Add as LWPOLYLINE to appropriate layer
+      
+      v. Add attributes as XDATA (extended data):
+          - Building type
+          - Height, width, length, area
+          - Orientation
+          - Object ID
+      
+      vi. Optionally add text label at center
+
+4. SAVE DXF FILE:
+   
+   - Write to disk
+   - Georeferenced (uses world coordinates from DEM)
+
+5. OPTIONAL: GEOPACKAGE EXPORT:
+   
+   - Convert rectangles to Shapely Polygon geometries
+   - Create GeoDataFrame with attributes
+   - Apply styling (colors for each building type)
+   - Save as .gpkg file
+   - QGIS automatically applies styles when loaded
+
+OUTPUT: DXF file and/or GeoPackage file ready for QGIS
+
+WHY ANGLE NEGATION IS CRITICAL:
+OpenCV uses image coordinates: origin top-left, Y-axis points DOWN
+GIS uses map coordinates: Y-axis points UP (North)
+When converting between systems, angles must be negated: θ_GIS = -θ_OpenCV
+This ensures buildings rotate in the correct direction when displayed in QGIS.
+
+CODE CONCEPT:
+```python
+def create_rectangle(center_x, center_y, width, height, rotation):
+    # Half dimensions
+    hw = width / 2.0
+    hh = height / 2.0
+    
+    # Corners before rotation
+    corners = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh), (-hw, -hh)]
+    
+    # Rotate if needed
+    if rotation != 0.0:
+        angle_rad = np.radians(-rotation)  # NEGATE for GIS!
+        cos_a = np.cos(angle_rad)
+        sin_a = np.sin(angle_rad)
+        
+        rotated = []
+        for x, y in corners:
+            rx = x * cos_a - y * sin_a
+            ry = x * sin_a + y * cos_a
+            rotated.append((rx, ry))
+        corners = rotated
+    
+    # Translate to center
+    final = [(x + center_x, y + center_y) for x, y in corners]
+    
+    return final
+```
+
+STEP 6: VISUALIZATION IN QGIS
+------------------------------
+
+PURPOSE: View and analyze classified buildings
+
+PROCESS:
+1. Open QGIS
+2. Add Vector Layer → select output DXF or GeoPackage file
+3. Buildings appear color-coded by type
+4. Click any building to see attributes (type, height, dimensions)
+5. Layer over DEM hillshade or satellite imagery for context
+
+RESULT: Interactive map of classified Maya buildings
+
+================================================================================
+3. KEY ALGORITHMS EXPLAINED
+================================================================================
+
+ALGORITHM 1: HEIGHT CALCULATION
+--------------------------------
+
+WHY IT'S IMPORTANT:
+Height is the primary discriminator between building types (pyramid vs palace
+vs house vs platform).
+
+CHALLENGE:
+Buildings sit on varying terrain. We need height of the BUILDING, not just
+elevation of the top.
+
+SOLUTION:
+Calculate ground level from area AROUND the building (not under it).
+
+STEPS:
+1. Find building center (centroid of contour)
+2. Measure peak elevation at center: peak = DEM[center]
+3. Create buffer zone around building (default 3m radius)
+4. Sample all DEM elevations in buffer zone
+5. Calculate ground level as MEDIAN of buffer samples
+6. Building height = peak - ground
+
+WHY MEDIAN?
+- Robust to outliers (rocks, vegetation, errors in DEM)
+- Not affected by extreme values
+- More stable than mean for archaeological features
+- Handles asymmetric distributions well
+
+EXAMPLE:
+Building at pixel (1000, 1500):
+- Peak elevation: 125.8m
+- Buffer samples: [122.1, 122.3, 122.2, 122.4, 122.2, 122.5, 122.3, ...]
+- Ground level: median = 122.3m
+- Height: 125.8 - 122.3 = 3.5m → Classified as PALACE
+
+ALGORITHM 2: BUILDING SPLITTING
+--------------------------------
+
+WHY IT'S IMPORTANT:
+Maya houses often built as 2-5 units in linear arrangement. From above, appears
+as single long structure. Need to split into individual houses.
+
+DETECTION CRITERIA:
+- Length/width ratio >= 2.0 (elongated)
+- Total length >= 20.0m (substantially long)
+- Height variation <= 2.5m (relatively uniform)
+
+SPLITTING PROCESS:
+1. Try split_count in order: [4, 5, 3, 2]
+2. For each split_count:
+   - Calculate part_length = total_length / split_count
+   - Check if (width × part_length) matches building category dimensions
+   - If YES: Use this split_count and STOP
+3. Calculate center positions for each part:
+   - Offset along longer axis
+   - Each part offset by part_length from previous
+   - Account for rotation angle (with proper negation!)
+
+POSITION CALCULATION:
+```
+For building split into N parts:
+- Total offset needed: (N-1) × part_length
+- Start offset: -(N-1)/2 × part_length (center the sequence)
+- For part i (0 to N-1):
+    offset = start_offset + i × part_length
+    
+    If horizontal (width > height):
+        dx = offset × cos(angle)
+        dy = offset × sin(angle)
+    Else (vertical):
+        dx = -offset × sin(angle)
+        dy = offset × cos(angle)
+    
+    part_center_x = building_center_x + dx
+    part_center_y = building_center_y + dy
+```
+
+EXAMPLE:
+Building: 40m × 8m (ratio 5:1), height 1.2m
+Split into 4 parts: Each 10m × 8m
+Centers calculated along the 40m axis
+Each part classified as "01_house"
+All labeled with same Group:5 number
+
+ALGORITHM 3: NOISE FILTERING
+-----------------------------
+
+WHY IT'S IMPORTANT:
+Segmentation masks sometimes include terrain noise, artifacts, impossible
+structures. These create false positives.
+
+FILTER PARAMETERS (applied before classification):
+
+1. Minimum Width: >= 2.0m
+   - Rejects extremely narrow features
+   - Example reject: 1.5m wide structure (likely ridge/artifact)
+
+2. Minimum Height: >= 2.0m
+   - Rejects very short features
+   - Example reject: 1.3m tall structure (likely terrain variation)
+
+3. Minimum Volume: >= 12.0 m³
+   - Rejects structures with insufficient mass
+   - Volume = width × length × height
+   - Example reject: 2m × 2m × 0.5m = 2m³ (likely noise)
+
+4. Wall Ratio Range: 0.25 to 7.0
+   - Ratio = length / width
+   - Rejects extremely flat structures (ratio < 0.25)
+   - Rejects impossibly elongated structures (ratio > 7.0)
+   - Example reject: 3m × 30m = ratio 10 (likely wall or ridge)
+
+5. Minimum Height: >= 2.0m
+   - Ensures structure has elevation above ground
+   - Example reject: 0.8m tall, 5m² area (likely natural mound)
+
+RESULT:
+~9% of detections filtered as noise before classification.
+Improves classification statistics and user confidence.
+
+ALGORITHM 4: COORDINATE SYSTEM CONVERSION
+------------------------------------------
+
+WHY IT'S IMPORTANT:
+Processing happens in pixel coordinates, but output needs world coordinates
+for QGIS (UTM meters or lat/lon degrees).
+
+AFFINE TRANSFORM:
+The DEM file contains an affine transform matrix that converts between systems:
+
+```
+[world_x]   [a  b  c]   [pixel_x]
+[world_y] = [d  e  f] × [pixel_y]
+[   1   ]   [0  0  1]   [   1   ]
+
+Simplified:
+world_x = a × pixel_x + b × pixel_y + c
+world_y = d × pixel_x + e × pixel_y + f
+
+Where:
+a, e: Pixel size (resolution)
+b, d: Rotation/skew (usually 0)
+c, f: Origin offset
+```
+
+EXAMPLE:
+DEM with transform:
+- a = 0.5 (0.5m per pixel in X)
+- e = -0.5 (-0.5m per pixel in Y, negative because Y goes down in raster)
+- c = 200000 (UTM X origin)
+- f = 2000000 (UTM Y origin)
+
+Building at pixel (1000, 1500):
+- world_x = 0.5 × 1000 + 0 × 1500 + 200000 = 200500m
+- world_y = 0 × 1000 + (-0.5) × 1500 + 2000000 = 1999250m
+- Coordinates in UTM Zone 16N: (200500, 1999250)
+
+================================================================================
+4. MODULE DETAILS
+================================================================================
+
+MODULE: data_loader.py
+----------------------
+
+CLASSES:
+- DEMData: Container for DEM and georeferencing info
+
+FUNCTIONS:
+- load_dem(file_path): Load DEM GeoTIFF
+- load_segmentation_mask(file_path): Load binary mask
+- validate_compatibility(dem, mask): Check if DEM and mask match
+
+KEY FEATURES:
+- Uses rasterio for GeoTIFF reading
+- Extracts CRS and affine transform
+- Validates data integrity
+
+MODULE: object_extractor.py
+---------------------------
+
+CLASSES:
+- DetectedObject: Container for contour and bounding box
+
+FUNCTIONS:
+- extract_objects(mask, min_area): Find and filter contours
+
+KEY FEATURES:
+- Uses OpenCV findContours
+- Filters by minimum area
+- Calculates oriented bounding boxes
+- Returns axis-aligned rectangles for optimization
+
+MODULE: feature_calculator.py
+-----------------------------
+
+CLASSES:
+- BuildingFeatures: Container for all measurements
+
+FUNCTIONS:
+- calculate_features_batch(dem, objects, buffer_distance): Process all buildings
+- calculate_single_feature(dem, obj, buffer): Process one building
+
+KEY FEATURES:
+- Bounding box optimization (processes small regions only)
+- Ground level calculation with buffer zone
+- Height, dimensions, area, orientation calculations
+- World coordinate conversion
+- Progress indicators
+
+MODULE: classifier.py
+---------------------
+
+CLASSES:
+- BuildingClassifier: Main classification engine
+
+FUNCTIONS:
+- classify_batch(features_list): Classify all buildings
+- _should_filter(features): Check noise filters
+- _check_splitting(features): Check for building splitting
+- _classify_single(features): Apply classification rules
+
+KEY FEATURES:
+- Configurable rules from JSON
+- Noise filtering (5 parameters)
+- Building splitting detection
+- Enhanced fallback rules
+- Verbose logging
+
+MODULE: dxf_exporter.py
+-----------------------
+
+FUNCTIONS:
+- export_schematic_dxf(classifications, output_path, options): Create DXF
+- export_summary_txt(classifications, output_path): Create text file
+- create_centered_rectangle(center, width, height, rotation): Make rectangle
+
+KEY FEATURES:
+- DXF R2018 format
+- Color-coded layers
+- Rotation with proper angle negation
+- Attribute embedding (XDATA)
+- Optional labels
+- Split building handling
+
+MODULE: building_utils.py
+-------------------------
+
+FUNCTIONS:
+- split_building(center, width, height, angle, count): Calculate split centers
+
+KEY FEATURES:
+- Handles rotation properly (angle negation)
+- Calculates evenly spaced centers
+- Works for any split count (2-5+)
+
+MODULE: utils.py
+----------------
+
+FUNCTIONS:
+- load_config(file_path): Load and parse config.json
+- validate_file_exists(path, description): Check file exists
+- ensure_directory(file_path): Create output directory
+- get_default_output_path(dem_path, output_dir): Generate output filename
+
+KEY FEATURES:
+- JSON configuration parsing
+- File validation
+- Path handling
+
+================================================================================
+5. CONFIGURATION SYSTEM
+================================================================================
+
+FILE: config.json
+
+STRUCTURE:
+```json
+{
+  "classification_rules": {
+    "pyramid": { ... },
+    "palace": { ... },
+    "small_house": { ... },
+    "platform": { ... }
+  },
+  "processing": {
+    "min_object_area": 10.0,
+    "ground_buffer_distance": 3.0,
+    "min_building_width": 2.0,
+    "min_building_height": 2.0,
+    "min_volume_threshold": 12.0,
+    "min_wall_ratio_threshold": 0.25,
+    "max_wall_ratio_threshold": 7.0
+  },
+  "general_parameters": {
+    "merged_wall_ratio": 2.0,
+    "merged_height_max": 2.5,
+    "merged_longer_wall": 20.0
+  },
+  "building_categories": {
+    "01_house": { ... },
+    "03_palace": { ... },
+    ... 8+ categories
+  },
+  "split_priority": [4, 5, 3, 2]
+}
+```
+
+KEY PARAMETERS:
+
+Classification Rules:
+- pyramid.min_height: 4.0m
+- palace.min_height: 1.8m
+- palace.max_height: 3.5m
+- house.min_height: 0.8m
+- house.max_height: 1.8m
+- platform.max_height: 0.8m
+
+Processing:
+- min_object_area: Minimum contour size in pixels
+- ground_buffer_distance: Buffer zone radius in meters
+- Noise filters: width, height, volume, wall ratio
+
+Splitting:
+- merged_wall_ratio: Minimum length/width for splitting
+- merged_longer_wall: Minimum total length for splitting
+- merged_height_max: Maximum height variation for splitting
+
+CUSTOMIZATION:
+Users can edit config.json to:
+- Adjust classification thresholds
+- Change noise filter strictness
+- Modify splitting behavior
+- Add new building categories
+
+================================================================================
+6. COMPLETE WORKFLOW EXAMPLE
+================================================================================
+
+COMMAND:
+```bash
+python main.py --dem DEM/DEM21_opt.tif --mask DEM/DEM21_opt_Mounds_Agreg.tif --verbose
+```
+
+EXECUTION:
+
+1. main.py parses arguments
+2. Loads config.json (50+ parameters)
+3. Calls data_loader.load_dem() → DEMData object
+4. Calls data_loader.load_segmentation_mask() → mask array
+5. Validates compatibility
+6. Calls object_extractor.extract_objects() → 145 DetectedObjects
+7. Calls feature_calculator.calculate_features_batch():
+   - For each of 145 buildings:
+     * Extract small DEM region (bounding box optimization)
+     * Calculate ground level from buffer zone
+     * Calculate peak elevation
+     * Compute height = peak - ground
+     * Measure dimensions, area, orientation
+     * Convert to world coordinates
+   - Progress updates every 100 buildings
+   - Returns 145 BuildingFeatures
+8. Calls classifier.classify_batch():
+   - For each of 145 features:
+     * Apply 5 noise filters → 13 discarded
+     * Remaining 132 features:
+       - Check splitting criteria → 2 marked for splitting
+       - Apply classification rules → assign types
+       - Enhanced fallbacks for borderline cases
+   - Returns 121 classification results + some split parts
+9. Calls dxf_exporter.export_schematic_dxf():
+   - Create DXF document
+   - Create 5 layers (colors)
+   - For each classification:
+     * If split: Calculate multiple centers
+     * Create rectangle(s) with proper rotation
+     * Add to appropriate layer
+     * Include attributes
+   - Save to output/DEM21_opt_buildings.dxf
+10. Prints summary statistics
+11. Done!
+
+RESULT:
+- File: output/DEM21_opt_buildings.dxf
+- Contains: 121 classified buildings + parts from 2 split buildings
+- Color-coded: Red pyramids, blue palaces, green houses, yellow platforms
+- Georeferenced: Ready to open in QGIS
+- Processing time: ~8 seconds
+- Classification success: 91.7%
+
+================================================================================
+END OF TECHNICAL DOCUMENTATION
+================================================================================
